@@ -1,6 +1,9 @@
 # Password files
 *.txt
 
+# Local settings
+.env
+
 # Source files
 source/*.tar.gz
 source/*.tgz

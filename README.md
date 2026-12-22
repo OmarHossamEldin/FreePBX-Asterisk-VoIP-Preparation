@@ -4,7 +4,7 @@
 
 **SIP (Session Initiation Protocol)** — the "control plane" protocol for VoIP. Think of it like HTTP for calls: it's a text-based protocol (looks like HTTP headers) used to negotiate "I want to call this address" — INVITE, RINGING, OK, BYE. It sets up a call but carries none of the actual audio.
 
-**RTP (Real-time Transport Protocol)** — the "data plane." Once SIP negotiates a call, the actual audio/video packets flow over RTP, UDP-based, one stream per direction per call. This is why VoIP needs a wide range of UDP ports open (10000–20000 here) — each concurrent call needs its own port pair, unlike HTTP where everything multiplexes over 443.
+**RTP (Real-time Transport Protocol)** — the "data plane." Once SIP negotiates a call, the actual audio/video packets flow over RTP, UDP-based, one stream per direction per call. This is why VoIP needs a wide range of UDP ports open (10100–10200 here) — each concurrent call needs its own port pair, unlike HTTP where everything multiplexes over 443.
 
 **Codec** — how audio is encoded onto the wire (like a serialization format for audio). Opus is a modern, high-quality, low-bitrate codec — this repo compiles it in specifically because WebRTC and WhatsApp calling require it (older Asterisk installs only ship G.711/G.729).
 
@@ -24,7 +24,7 @@
     - Your PBX routes it to an extension, IVR, ring group, etc.
     - outbound is the reverse — your PBX sends the call out through the trunk to the provider, who connects it to the PSTN.
 
-**WebRTC here** — browsers have no access to raw TCP/UDP sockets for security, so JavaScript can't speak plain SIP (register as phone). Instead, FreePBX wraps SIP inside WebSocket messages on ports 8088/8089, which browsers allow. Libraries like JsSIP handle the wrapping/unwrapping in JavaScript. RTP audio still flows directly over UDP (10000–20000), so only signaling goes through WebSocket. For production, use WSS (TLS-encrypted) on port 8089.
+**WebRTC here** — browsers have no access to raw TCP/UDP sockets for security, so JavaScript can't speak plain SIP (register as phone). Instead, FreePBX wraps SIP inside WebSocket messages on ports 8088/8089, which browsers allow. Libraries like JsSIP handle the wrapping/unwrapping in JavaScript. RTP audio still flows directly over UDP (10100–10200), so only signaling goes through WebSocket. For production, use WSS (TLS-encrypted) on port 8089.
 
 ---
 
@@ -75,13 +75,12 @@ flowchart TD
 * `80/443` – web GUI (HTTP/HTTPS), in case you are going to use it on a VPS or container
 * `5060` – SIP protocol and softphone connections
 * `8088/8089` – WebRTC WebSocket (WS/WSS) — also serves ARI (REST + WebSocket) for the autodialer
-* `50633` – PJSIP TLS (WhatsApp, talks to Meta's port 5061)
-* `10000–20000/udp` – RTP media, handled via auto-configured iptables rules (works around a known Docker large-port-range limitation)
+* `5061` – PJSIP TLS (WhatsApp). Not 50633 as in the original project: Windows can reserve ports above 49152
+* `10100–10200/udp` – RTP media, published by Docker (a small range, because Docker is slow with very large ones)
 
 ### Host Requirements
 
-* Needs `ip`, `iptables`, `awk`, `docker`, `docker-compose`
-* Docker iptables rules bypass the host firewall, so `iptables-persistent` is auto-installed for rule persistence
+* Needs Docker with Docker Compose (Docker Desktop on Windows)
 * Requires valid DNS in Docker's daemon config
 * Fail2ban default: bans after 2 failed SIP attempts in 30 seconds, for 1 week
 
@@ -109,49 +108,58 @@ chmod 600 mysql_root_password.txt freepbxuser_password.txt sasl_passwd.txt
 
 **2.** Optionally configure Postfix relay host
 
-**3.** Edit `docker-compose.yml` (hostname, network, volume paths)
-
-**4. Run the install script** — builds the image, sets iptables, starts containers, installs FreePBX with 11 core modules, configures SSL and Opus:
-
-> **Note:** if you're on a company network, connect your VPN *before* running the install script — corporate firewalls/proxies can block the Docker image build or package downloads mid-install.
+**3.** Create a file named `.env` with your PC/server network address (`ipconfig` on Windows). Phones send their audio to it:
 
 ```bash
-# Simple one-command installation
-sudo bash run.sh
-
-# Custom RTP port range (optional)
-sudo bash run.sh --rtp 16384-32767
+EXTERNAL_IP=192.168.1.50
 ```
 
-**5.** Access the web GUI via server IP (HTTP/HTTPS) and complete setup
+**4. Start it** (Docker Desktop on Windows, or Docker on Linux):
 
-**Connecting to Asterisk** — `run.sh` enables ARI and creates a `dev` user (it prints how to read the password):
+```bash
+docker compose up -d
+```
+
+The first start builds the image (20-30 minutes) and then installs FreePBX, the modules, ARI and SSL by itself. Follow it with `docker compose logs -f freepbx` until it prints `FreePBX is ready`.
+
+> **Note:** if you're on a company network, connect your VPN *before* the first start — corporate firewalls/proxies can block the Docker image build or package downloads.
+
+| Task | Command |
+| --- | --- |
+| Start | `docker compose up -d` |
+| Stop (keeps all data) | `docker compose down` |
+| Status | `docker compose ps` |
+| Delete everything, including data | `docker compose down -v` |
+
+**After a PC restart** the containers start by themselves if they were running, once Docker is running (Docker Desktop starts when you sign in to Windows). After `docker compose down` they stay off until you run `docker compose up -d`.
+
+**If your network address changes**, edit `.env` and run `docker compose up -d` again.
+
+**5.** Access the web GUI via server IP (HTTP/HTTPS) and create the admin account straight away — until you do, anyone who can open the page can create it
+
+**Connecting to Asterisk** — the first start enables ARI and creates a `dev` user (password: `docker compose exec freepbx cat /etc/asterisk/ari_additional_custom.conf`):
 - ARI: `http://<host>:8088/ari` (HTTPS `8089`)
 - CLI: `docker compose exec freepbx asterisk -rvvv`
 - SIP traces: `sudo sngrep -d freepbxint` (or `-d any` to include trunk traffic)
 
-> Never recreate the `freepbx` container (`docker compose up --force-recreate`, changing ports in compose): FreePBX is installed inside it, not in the image, so it would be wiped.
+**TLS/Certificates** — Needed for WebRTC and WhatsApp. Use FreePBX's Certificate Management to get Let's Encrypt (recommended) or upload a custom cert, then assign it under Asterisk SIP Settings and set the TLS Bind Port to 5061.
 
-**TLS/Certificates** — Needed for WebRTC and WhatsApp. Use FreePBX's Certificate Management to get Let's Encrypt (recommended) or upload a custom cert, then assign it under Asterisk SIP Settings and set the TLS Bind Port to 50633.
-
-**WhatsApp Setup** — Needs a valid cert, a WhatsApp Business Account with API access, Meta business verification, and a PJSIP trunk pointed at Meta's SIP endpoint; port 50633 must be reachable from Meta's servers.
+**WhatsApp Setup** — Needs a valid cert, a WhatsApp Business Account with API access, Meta business verification, and a PJSIP trunk pointed at Meta's SIP endpoint; port 5061 must be reachable from Meta's servers.
 
 **WebRTC Setup** — Install a cert, confirm ports 8088/8089 are configured, enable WSS transports in PJSIP settings, then create WebRTC-enabled extensions and test via the User Control Panel (UCP).
 
-**Maintenance Commands** — Standard `docker compose` commands (status, logs, restart, stop), plus a `--clean-all` wipe option, an Opus codec check, and iptables inspection commands.
-
-**Storage** — Persistent data lives under `/mnt/storage/` (conf, log, recording, agi-bin, database).
+**Storage** — All data lives in Docker volumes (`docker volume ls`), which survive `docker compose down`.
 
 
 **6. Testing Your Setup with a Softphone (Linphone)** — Once an extension exists, the fastest way to confirm the whole stack (extension config → SIP registration → RTP audio) actually works end to end is to register a desktop/mobile softphone against it:
 
   1. **Create a PJSIP extension** — Applications > Extensions > Add Extension > "PJSIP Extension." Set an extension number (e.g. `1001`) and a secret (password), then Save and Apply Config.
-  2. **Note the connection details** — server IP/hostname, extension number (SIP username), secret, and port (`5060` for plain SIP, or `50633` for TLS).
+  2. **Note the connection details** — server IP/hostname, extension number (SIP username), secret, and port (`5060` for plain SIP, or `5061` for TLS).
   3. **Install Linphone** — download the desktop or mobile build from [linphone.org/download](https://www.linphone.org/en/download/) for your OS.
-  4. **Add the SIP account** — Linphone > Settings/Preferences > SIP Accounts > Add Account > "Use SIP Account." Username = extension number, Password = secret, Domain = server IP/hostname, Transport = UDP (5060) or TLS (50633).
+  4. **Add the SIP account** — Linphone > Settings/Preferences > SIP Accounts > Add Account > "Use SIP Account." Username = extension number, Password = secret, Domain = server IP/hostname, Transport = UDP (5060) or TLS (5061).
   5. **Confirm registration** — a green/registered status next to the account name means the extension authenticated successfully against Asterisk.
   6. **Place a test call** — call between two extensions/devices, or dial Asterisk's built-in echo test (usually `*43`, if enabled) to confirm two-way RTP audio.
-  7. **If it fails** — no registration means a blocked/unreachable port (5060 or 50633); registers but no audio means the RTP port range (10000–20000/udp) isn't open; TLS errors mean the cert isn't assigned under Asterisk SIP Settings.
+  7. **If it fails** — no registration means a blocked/unreachable port (5060 or 5061); registers but no audio means the RTP port range (10100–10200/udp) isn't open or `EXTERNAL_IP` in `.env` is wrong; TLS errors mean the cert isn't assigned under Asterisk SIP Settings.
 
 ## Resources
 - [read me from original auther](./README-from--original-auther.md)

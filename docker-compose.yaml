@@ -7,14 +7,16 @@ services:
       MYSQL_ROOT_PASSWORD_FILE: /run/secrets/mysql_root_password
       MYSQL_USER: freepbxuser
       MYSQL_PASSWORD_FILE: /run/secrets/freepbxuser_password
+      TZ: ${TZ:-Africa/Cairo}
+    # Same setting as my.cnf, which MariaDB ignores when mounted from Windows
+    command: ["--sql-mode=NO_ENGINE_SUBSTITUTION"]
     secrets:
       - mysql_root_password
       - freepbxuser_password
     volumes:
-      - /mnt/storage/database:/var/lib/mysql
+      - db_data:/var/lib/mysql
       - ./my.cnf:/etc/mysql/my.cnf:ro
       - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
-      - /etc/localtime:/etc/localtime:ro
     networks:
       defaultnet:
         ipv4_address: 172.20.0.10
@@ -30,12 +32,22 @@ services:
       - NET_ADMIN
     # IMPORTANT: hostname is required for WebRTC to function properly:
     hostname: freepbx-docker.jsmwebrtc.my.id
+    environment:
+      TZ: ${TZ:-Africa/Cairo}
+      # This PC's network address, set in .env. Phones send their audio here.
+      EXTERNAL_IP: ${EXTERNAL_IP:-}
+      # Keep equal to the published audio ports below
+      RTP_START: "10100"
+      RTP_END: "10200"
+    # `docker compose down` keeps these volumes; `down -v` deletes them.
     volumes:
-      - /mnt/storage/recording:/var/spool/asterisk/monitor
-      - /mnt/storage/conf:/etc/asterisk
-      - /mnt/storage/log:/var/log/asterisk
-      - /mnt/storage/agi-bin:/var/lib/asterisk/agi-bin
-      - /etc/localtime:/etc/localtime:ro
+      - conf_data:/etc/asterisk
+      - lib_data:/var/lib/asterisk
+      - spool_data:/var/spool/asterisk
+      - log_data:/var/log/asterisk
+      - web_data:/var/www/html
+      - cron_data:/var/spool/cron/crontabs
+      - state_data:/var/lib/freepbx-state
     networks:
       defaultnet:
         ipv4_address: 172.20.0.20
@@ -44,13 +56,31 @@ services:
       - "443:443/tcp"
       - "8088:8088/tcp"
       - "8089:8089/tcp"
-      - "50633:50633/tcp"
-      - "50633:50633/udp"
+      - "5061:5061/tcp"
+      - "5061:5061/udp"
       - "5060:5060/udp"
+      - "10100-10200:10100-10200/udp"
     secrets:
       - postfix_sasl_passwd
+      - freepbxuser_password
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://localhost/admin/config.php && asterisk -rx 'core show version'"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 20m
     depends_on:
       - db
+
+volumes:
+  db_data:
+  conf_data:
+  lib_data:
+  spool_data:
+  log_data:
+  web_data:
+  cron_data:
+  state_data:
 
 networks:
   defaultnet:
