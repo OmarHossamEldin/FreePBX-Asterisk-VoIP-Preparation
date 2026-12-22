@@ -78,6 +78,15 @@ flowchart TD
 * `5061` – PJSIP TLS (WhatsApp). Not 50633 as in the original project: Windows can reserve ports above 49152
 * `10100–10200/udp` – RTP media, published by Docker (a small range, because Docker is slow with very large ones)
 
+### Docker Images
+
+| Container | Image | Source |
+| --- | --- | --- |
+| `freepbx17-asterisk22-freepbx` (dashboard + Asterisk) | `freepbx:17-asterisk22-opus` | Built locally from `source/Dockerfile`, not pulled from Docker Hub |
+| `freepbx17-asterisk22-db` (database) | `mariadb:10.11` | Docker Hub |
+
+Versions in the FreePBX image, checked on 2026-12-22 (a rebuild or module update can change them): FreePBX 17 (`fwconsole` 17.0.35), Asterisk 22.12.0, PHP 8.2.37, Debian 12 (bookworm).
+
 ### Host Requirements
 
 * Needs Docker with Docker Compose (Docker Desktop on Windows)
@@ -135,7 +144,11 @@ The first start builds the image (20-30 minutes) and then installs FreePBX, the 
 
 **If your network address changes**, edit `.env` and run `docker compose up -d` again.
 
-**5.** Access the web GUI via server IP (HTTP/HTTPS) and create the admin account straight away — until you do, anyone who can open the page can create it
+**5. Open the dashboard:**
+
+  1. Go to `http://localhost/admin` (or `http://<server IP>/admin` from another device). HTTPS works too, but the browser may show a certificate warning.
+  2. On the first visit you get the **Initial Setup** page. There is no default login: choose your own username, password and email. Do this straight away — until you do, anyone who can open the page can create the admin account.
+  3. Log in with that account through **FreePBX Administration**.
 
 **Connecting to Asterisk** — the first start enables ARI and creates a `dev` user (password: `docker compose exec freepbx cat /etc/asterisk/ari_additional_custom.conf`):
 - ARI: `http://<host>:8088/ari` (HTTPS `8089`)
